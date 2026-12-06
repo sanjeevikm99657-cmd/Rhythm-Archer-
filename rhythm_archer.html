@@ -1,0 +1,1173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rhythm Archer — G0367 Core</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+  }
+  body {
+    background: #070913;
+    color: #f1f5f9;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    overflow: hidden;
+  }
+  #game-shell {
+    position: relative;
+    width: 1024px;
+    max-width: 98vw;
+    aspect-ratio: 16 / 9;
+    border-radius: 14px;
+    overflow: hidden;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(148, 163, 184, 0.18);
+    background: #0b0f1e;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: crosshair;
+  }
+  #top-controls {
+    position: absolute;
+    top: 12px;
+    right: 14px;
+    display: flex;
+    gap: 8px;
+    z-index: 20;
+  }
+  .hud-btn {
+    background: rgba(15, 23, 42, 0.85);
+    color: #e2e8f0;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    border-radius: 8px;
+    padding: 6px 12px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    backdrop-filter: blur(6px);
+    transition: all 0.15s ease;
+  }
+  .hud-btn:hover {
+    background: rgba(56, 189, 248, 0.22);
+    border-color: #38bdf8;
+    color: #ffffff;
+  }
+  .hud-btn.active {
+    background: rgba(56, 189, 248, 0.32);
+    border-color: #38bdf8;
+    color: #38bdf8;
+  }
+</style>
+</head>
+<body>
+
+<div id="game-shell">
+  <div id="top-controls">
+    <button class="hud-btn" id="btn-menu">Menu</button>
+    <button class="hud-btn" id="btn-l1">Lvl 1</button>
+    <button class="hud-btn" id="btn-l2">Lvl 2</button>
+    <button class="hud-btn" id="btn-l3">Lvl 3</button>
+    <button class="hud-btn" id="btn-pause">Pause (P)</button>
+    <button class="hud-btn" id="btn-restart">Restart (R)</button>
+    <button class="hud-btn" id="btn-mute">Sound: ON</button>
+  </div>
+  <canvas id="gameCanvas" width="1024" height="576"></canvas>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width;
+  const H = canvas.height;
+
+  // --- PERSISTENT RANKS ---
+  const bestRanks = JSON.parse(localStorage.getItem('rhythm_archer_ranks') || '{}');
+  function saveRank(lvl, rank) {
+    const order = { S: 4, A: 3, B: 2, C: 1 };
+    const prev = bestRanks[lvl];
+    if (!prev || (order[rank] || 0) > (order[prev] || 0)) {
+      bestRanks[lvl] = rank;
+      localStorage.setItem('rhythm_archer_ranks', JSON.stringify(bestRanks));
+    }
+  }
+
+  // --- WEB AUDIO SYNTHESIZER ---
+  class RhythmAudio {
+    constructor() {
+      this.ctx = null;
+      this.muted = false;
+      this.stepCount = 0;
+    }
+    init() {
+      if (!this.ctx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        this.ctx = new AudioCtx();
+      }
+      if (this.ctx.state === 'suspended') {
+        this.ctx.resume();
+      }
+    }
+    toggleMute() {
+      this.muted = !this.muted;
+      return this.muted;
+    }
+    playBeat(step, levelNum) {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const isDownbeat = step % 4 === 0;
+      const isSnare = step % 2 === 1;
+
+      // Kick on every beat
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(isDownbeat ? 150 : 125, now);
+      osc.frequency.exponentialRampToValueAtTime(38, now + 0.14);
+      gain.gain.setValueAtTime(isDownbeat ? 0.34 : 0.24, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.17);
+
+      // Synth Bass & Melodic Pulse
+      const bassNotes = levelNum === 3
+        ? [110, 130.81, 146.83, 164.81]
+        : levelNum === 2
+        ? [98, 116.54, 130.81, 146.83]
+        : [82.41, 98, 110, 123.47];
+      const freq = bassNotes[step % bassNotes.length];
+      const bass = this.ctx.createOscillator();
+      const bGain = this.ctx.createGain();
+      bass.type = 'triangle';
+      bass.frequency.setValueAtTime(freq, now);
+      bGain.gain.setValueAtTime(0.12, now);
+      bGain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      bass.connect(bGain);
+      bGain.connect(this.ctx.destination);
+      bass.start(now);
+      bass.stop(now + 0.24);
+
+      // Hi-hat / Snare click on off-beats
+      if (isSnare) {
+        const hat = this.ctx.createOscillator();
+        const hGain = this.ctx.createGain();
+        hat.type = 'square';
+        hat.frequency.setValueAtTime(920, now);
+        hGain.gain.setValueAtTime(0.04, now);
+        hGain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+        hat.connect(hGain);
+        hGain.connect(this.ctx.destination);
+        hat.start(now);
+        hat.stop(now + 0.06);
+      }
+    }
+    playShot(rating) {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      if (rating === 'PERFECT') {
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(660, now);
+        osc.frequency.exponentialRampToValueAtTime(1320, now + 0.12);
+        gain.gain.setValueAtTime(0.18, now);
+      } else if (rating === 'GOOD') {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(440, now);
+        osc.frequency.exponentialRampToValueAtTime(720, now + 0.1);
+        gain.gain.setValueAtTime(0.14, now);
+      } else {
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(170, now);
+        osc.frequency.exponentialRampToValueAtTime(85, now + 0.18);
+        gain.gain.setValueAtTime(0.14, now);
+      }
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.2);
+    }
+    playHit(type) {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      if (type === 'TARGET') {
+        osc.frequency.setValueAtTime(523.25, now);
+        osc.frequency.setValueAtTime(783.99, now + 0.06);
+      } else if (type === 'SWITCH') {
+        osc.frequency.setValueAtTime(392, now);
+        osc.frequency.setValueAtTime(587.33, now + 0.06);
+      } else if (type === 'ORB') {
+        osc.frequency.setValueAtTime(659.25, now);
+        osc.frequency.setValueAtTime(1046.5, now + 0.07);
+      } else {
+        osc.frequency.setValueAtTime(220, now);
+        osc.frequency.exponentialRampToValueAtTime(140, now + 0.12);
+      }
+      gain.gain.setValueAtTime(0.18, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.19);
+    }
+  }
+
+  const audio = new RhythmAudio();
+
+  // --- LEVEL DEFINITIONS ---
+  const LEVELS = {
+    1: {
+      id: 1,
+      name: 'Temple Courtyard',
+      subtitle: 'Guided Starter — Shoot Targets on the Beat',
+      bpm: 105,
+      timeLimit: 60,
+      arrows: Infinity,
+      theme: ['#0c1428', '#152242'],
+      guide: 'Click when the shrinking ring meets the bow ring! Infinite arrows.',
+      build() {
+        return {
+          targets: [
+            { x: 480, y: 150, r: 24, hp: 1, maxHp: 1, moveY: 0, speed: 0, phase: 0, gate: null },
+            { x: 640, y: 240, r: 24, hp: 1, maxHp: 1, moveY: 0, speed: 0, phase: 0, gate: null },
+            { x: 800, y: 140, r: 24, hp: 1, maxHp: 1, moveY: 35, speed: 1.8, phase: 0, gate: null },
+            { x: 520, y: 370, r: 24, hp: 1, maxHp: 1, moveY: 0, speed: 0, phase: 0, gate: null },
+            { x: 720, y: 390, r: 24, hp: 1, maxHp: 1, moveY: 40, speed: 2.0, phase: 1.5, gate: null },
+            { x: 880, y: 270, r: 24, hp: 1, maxHp: 1, moveY: 55, speed: 2.2, phase: 3.1, gate: null }
+          ],
+          switches: [],
+          gates: [],
+          barricades: [],
+          orbs: []
+        };
+      }
+    },
+    2: {
+      id: 2,
+      name: 'Clockwork Sanctum',
+      subtitle: 'Rune Switches & Strict 14-Arrow Quiver',
+      bpm: 120,
+      timeLimit: 65,
+      arrows: 14,
+      theme: ['#141029', '#251b47'],
+      guide: 'Hit Cyan (A) & Amber (B) switches on-beat to open gates! Watch your 14 arrows.',
+      build() {
+        return {
+          targets: [
+            { x: 460, y: 130, r: 22, hp: 1, maxHp: 1, moveY: 25, speed: 2.1, phase: 0, gate: null },
+            { x: 460, y: 410, r: 22, hp: 1, maxHp: 1, moveY: 25, speed: 2.1, phase: 2.0, gate: null },
+            { x: 770, y: 155, r: 22, hp: 1, maxHp: 1, moveY: 20, speed: 1.8, phase: 0.5, gate: 'A' },
+            { x: 900, y: 155, r: 22, hp: 1, maxHp: 1, moveY: 20, speed: 1.8, phase: 2.2, gate: 'A' },
+            { x: 770, y: 395, r: 22, hp: 1, maxHp: 1, moveY: 20, speed: 1.8, phase: 1.0, gate: 'B' },
+            { x: 900, y: 395, r: 22, hp: 1, maxHp: 1, moveY: 20, speed: 1.8, phase: 3.0, gate: 'B' }
+          ],
+          switches: [
+            { id: 'A', x: 590, y: 165, r: 22, color: '#38bdf8', active: false },
+            { id: 'B', x: 590, y: 385, r: 22, color: '#fbbf24', active: false }
+          ],
+          gates: [
+            { id: 'A', x: 695, y: 85, w: 16, h: 155, color: '#38bdf8', open: false },
+            { id: 'B', x: 695, y: 315, w: 16, h: 155, color: '#fbbf24', open: false }
+          ],
+          barricades: [],
+          orbs: []
+        };
+      }
+    },
+    3: {
+      id: 3,
+      name: 'Astral Citadel',
+      subtitle: 'Armored Targets, Patrol Shields & Quiver Orbs',
+      bpm: 136,
+      timeLimit: 75,
+      arrows: 18,
+      theme: ['#1b0d24', '#311342'],
+      guide: 'PERFECT shots shatter Armored targets in 1 hit! Hit Golden Orbs (+2 arrows).',
+      build() {
+        return {
+          targets: [
+            { x: 440, y: 130, r: 22, hp: 1, maxHp: 1, moveY: 30, speed: 2.4, phase: 0, gate: null },
+            { x: 620, y: 275, r: 25, hp: 2, maxHp: 2, moveY: 45, speed: 2.2, phase: 1.1, gate: null, armored: true },
+            { x: 840, y: 145, r: 24, hp: 2, maxHp: 2, moveY: 22, speed: 2.0, phase: 0.4, gate: 'A', armored: true },
+            { x: 935, y: 275, r: 22, hp: 1, maxHp: 1, moveY: 40, speed: 2.6, phase: 2.2, gate: null },
+            { x: 840, y: 405, r: 24, hp: 2, maxHp: 2, moveY: 22, speed: 2.0, phase: 2.8, gate: 'B', armored: true },
+            { x: 440, y: 420, r: 22, hp: 1, maxHp: 1, moveY: 30, speed: 2.4, phase: 3.1, gate: null }
+          ],
+          switches: [
+            { id: 'A', x: 540, y: 150, r: 20, color: '#38bdf8', active: false },
+            { id: 'B', x: 540, y: 400, r: 20, color: '#fbbf24', active: false }
+          ],
+          gates: [
+            { id: 'A', x: 755, y: 80, w: 16, h: 145, color: '#38bdf8', open: false },
+            { id: 'B', x: 755, y: 325, w: 16, h: 145, color: '#fbbf24', open: false }
+          ],
+          barricades: [
+            { x: 705, y: 215, w: 14, h: 110, baseY: 215, rangeY: 115, speed: 2.3, phase: 0 }
+          ],
+          orbs: [
+            { x: 520, y: 275, r: 18, active: true, cooldown: 0 },
+            { x: 850, y: 275, r: 18, active: true, cooldown: 0 }
+          ]
+        };
+      }
+    }
+  };
+
+  // --- GAME STATE ---
+  const archer = { x: 120, y: H / 2, angle: 0, recoil: 0 };
+  let mouse = { x: W / 2, y: H / 2 };
+  let state = {
+    mode: 'MENU', // MENU, PLAYING, PAUSED, WIN, LOSE
+    levelNum: 1,
+    score: 0,
+    combo: 0,
+    maxCombo: 0,
+    timeLeft: 60,
+    arrowsLeft: Infinity,
+    beatPhase: 0,
+    lastBeatIndex: -1,
+    beatPulse: 0,
+    entities: { targets: [], switches: [], gates: [], barricades: [], orbs: [] },
+    arrows: [],
+    particles: [],
+    popups: [],
+    loseReason: '',
+    rank: 'B'
+  };
+
+  function getMultiplier() {
+    if (state.combo >= 12) return 4;
+    if (state.combo >= 7) return 3;
+    if (state.combo >= 3) return 2;
+    return 1;
+  }
+
+  function startLevel(num) {
+    audio.init();
+    const cfg = LEVELS[num];
+    const built = cfg.build();
+    built.targets.forEach(t => { t.baseY = t.y; });
+    state = {
+      mode: 'PLAYING',
+      levelNum: num,
+      score: 0,
+      combo: 0,
+      maxCombo: 0,
+      timeLeft: cfg.timeLimit,
+      arrowsLeft: cfg.arrows,
+      beatPhase: 0,
+      lastBeatIndex: -1,
+      beatPulse: 1,
+      entities: built,
+      arrows: [],
+      particles: [],
+      popups: [],
+      loseReason: '',
+      rank: 'B'
+    };
+    updateNavButtons();
+  }
+
+  function updateNavButtons() {
+    document.getElementById('btn-l1').classList.toggle('active', state.levelNum === 1 && state.mode !== 'MENU');
+    document.getElementById('btn-l2').classList.toggle('active', state.levelNum === 2 && state.mode !== 'MENU');
+    document.getElementById('btn-l3').classList.toggle('active', state.levelNum === 3 && state.mode !== 'MENU');
+    document.getElementById('btn-pause').textContent = state.mode === 'PAUSED' ? 'Resume (P)' : 'Pause (P)';
+  }
+
+  function addPopup(x, y, text, color) {
+    state.popups.push({ x, y, text, color, life: 1.0 });
+  }
+
+  function spawnParticles(x, y, color, count = 14) {
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + Math.random() * 0.4;
+      const spd = 80 + Math.random() * 190;
+      state.particles.push({
+        x, y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        life: 0.55 + Math.random() * 0.25,
+        maxLife: 0.8,
+        color,
+        r: 2.5 + Math.random() * 3
+      });
+    }
+  }
+
+  function evaluateTiming() {
+    const cfg = LEVELS[state.levelNum];
+    const beatDur = 60 / cfg.bpm;
+    // Distance from nearest beat (0 or 1)
+    const distPhase = Math.min(state.beatPhase, 1 - state.beatPhase);
+    const msOff = distPhase * beatDur * 1000;
+    if (msOff <= 80) return 'PERFECT';
+    if (msOff <= 165) return 'GOOD';
+    return 'OFF-BEAT';
+  }
+
+  function fireArrow() {
+    if (state.mode !== 'PLAYING') return;
+    if (state.arrowsLeft <= 0) return;
+
+    audio.init();
+    const rating = evaluateTiming();
+    audio.playShot(rating);
+
+    if (state.arrowsLeft !== Infinity) {
+      state.arrowsLeft--;
+    }
+
+    archer.recoil = 12;
+
+    if (rating === 'PERFECT') {
+      state.combo++;
+      state.maxCombo = Math.max(state.maxCombo, state.combo);
+      addPopup(archer.x + 25, archer.y - 45, 'PERFECT!', '#38bdf8');
+    } else if (rating === 'GOOD') {
+      state.combo++;
+      state.maxCombo = Math.max(state.maxCombo, state.combo);
+      addPopup(archer.x + 25, archer.y - 45, 'GOOD!', '#4ade80');
+    } else {
+      state.combo = 0;
+      addPopup(archer.x + 25, archer.y - 45, 'OFF-BEAT!', '#f87171');
+    }
+
+    const speed = rating === 'PERFECT' ? 1050 : rating === 'GOOD' ? 880 : 520;
+    const vx = Math.cos(archer.angle) * speed;
+    const vy = Math.sin(archer.angle) * speed;
+
+    state.arrows.push({
+      x: archer.x + Math.cos(archer.angle) * 28,
+      y: archer.y + Math.sin(archer.angle) * 28,
+      vx,
+      vy,
+      angle: archer.angle,
+      rating,
+      gravity: rating === 'OFF-BEAT' ? 540 : 0,
+      piercing: rating === 'PERFECT',
+      active: true
+    });
+  }
+
+  function computeRank() {
+    const cfg = LEVELS[state.levelNum];
+    const timeBonus = Math.ceil(state.timeLeft) * 15;
+    const arrowBonus = state.arrowsLeft === Infinity ? 150 : state.arrowsLeft * 40;
+    state.score += timeBonus + arrowBonus;
+
+    if (state.score >= 1600 && state.maxCombo >= 5) return 'S';
+    if (state.score >= 1150) return 'A';
+    if (state.score >= 750) return 'B';
+    return 'C';
+  }
+
+  // --- INPUT HANDLERS ---
+  canvas.addEventListener('mousemove', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    mouse.x = ((e.clientX - rect.left) / rect.width) * W;
+    mouse.y = ((e.clientY - rect.top) / rect.height) * H;
+    archer.angle = Math.atan2(mouse.y - archer.y, mouse.x - archer.x);
+    archer.angle = Math.max(-1.25, Math.min(1.25, archer.angle));
+  });
+
+  canvas.addEventListener('mousedown', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const cx = ((e.clientX - rect.left) / rect.width) * W;
+    const cy = ((e.clientY - rect.top) / rect.height) * H;
+
+    if (state.mode === 'MENU') {
+      // Check level cards
+      for (let i = 1; i <= 3; i++) {
+        const cardX = 112 + (i - 1) * 280;
+        const cardY = 215;
+        if (cx >= cardX && cx <= cardX + 240 && cy >= cardY && cy <= cardY + 250) {
+          startLevel(i);
+          return;
+        }
+      }
+      return;
+    }
+
+    if (state.mode === 'WIN' || state.mode === 'LOSE') {
+      if (state.mode === 'WIN' && state.levelNum < 3) {
+        startLevel(state.levelNum + 1);
+      } else {
+        startLevel(state.levelNum);
+      }
+      return;
+    }
+
+    if (state.mode === 'PLAYING') {
+      fireArrow();
+    }
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'r' || e.key === 'R') {
+      if (state.mode !== 'MENU') startLevel(state.levelNum);
+    } else if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') {
+      if (state.mode === 'PLAYING') {
+        state.mode = 'PAUSED';
+        updateNavButtons();
+      } else if (state.mode === 'PAUSED') {
+        state.mode = 'PLAYING';
+        updateNavButtons();
+      }
+    } else if (e.key === 'm' || e.key === 'M') {
+      const muted = audio.toggleMute();
+      document.getElementById('btn-mute').textContent = muted ? 'Sound: OFF' : 'Sound: ON';
+    }
+  });
+
+  document.getElementById('btn-menu').onclick = () => { state.mode = 'MENU'; updateNavButtons(); };
+  document.getElementById('btn-l1').onclick = () => startLevel(1);
+  document.getElementById('btn-l2').onclick = () => startLevel(2);
+  document.getElementById('btn-l3').onclick = () => startLevel(3);
+  document.getElementById('btn-pause').onclick = () => {
+    if (state.mode === 'PLAYING') state.mode = 'PAUSED';
+    else if (state.mode === 'PAUSED') state.mode = 'PLAYING';
+    updateNavButtons();
+  };
+  document.getElementById('btn-restart').onclick = () => {
+    if (state.mode === 'MENU') startLevel(1);
+    else startLevel(state.levelNum);
+  };
+  document.getElementById('btn-mute').onclick = () => {
+    const muted = audio.toggleMute();
+    document.getElementById('btn-mute').textContent = muted ? 'Sound: OFF' : 'Sound: ON';
+  };
+
+  // --- UPDATE LOOP ---
+  let lastTime = performance.now();
+
+  function update(dt) {
+    if (state.mode !== 'PLAYING') return;
+
+    const cfg = LEVELS[state.levelNum];
+    const beatsPerSec = cfg.bpm / 60;
+
+    // Beat clock
+    state.beatPhase += beatsPerSec * dt;
+    const totalBeats = Math.floor(state.beatPhase);
+    state.beatPhase %= 1;
+    if (totalBeats !== state.lastBeatIndex) {
+      state.lastBeatIndex = totalBeats;
+      state.beatPulse = 1.0;
+      audio.playBeat(totalBeats, state.levelNum);
+    }
+    state.beatPulse = Math.max(0, state.beatPulse - dt * 3.8);
+    archer.recoil = Math.max(0, archer.recoil - dt * 45);
+
+    // Timer
+    state.timeLeft -= dt;
+    if (state.timeLeft <= 0) {
+      state.timeLeft = 0;
+      state.mode = 'LOSE';
+      state.loseReason = 'Time Expired!';
+      return;
+    }
+
+    const nowSec = performance.now() / 1000;
+
+    // Update targets
+    for (const t of state.entities.targets) {
+      if (t.hp <= 0) continue;
+      if (t.moveY > 0) {
+        t.y = t.baseY + Math.sin(nowSec * t.speed + t.phase) * t.moveY;
+      }
+    }
+
+    // Update barricades
+    for (const b of state.entities.barricades) {
+      b.y = b.baseY + Math.sin(nowSec * b.speed + b.phase) * b.rangeY;
+    }
+
+    // Update orbs cooldown
+    for (const o of state.entities.orbs) {
+      if (!o.active && o.cooldown > 0) {
+        o.cooldown -= dt;
+        if (o.cooldown <= 0) o.active = true;
+      }
+    }
+
+    // Update arrows & collisions
+    for (const a of state.arrows) {
+      if (!a.active) continue;
+      a.vy += a.gravity * dt;
+      a.x += a.vx * dt;
+      a.y += a.vy * dt;
+      a.angle = Math.atan2(a.vy, a.vx);
+
+      if (a.x > W + 40 || a.y > H + 40 || a.y < -40) {
+        a.active = false;
+        continue;
+      }
+
+      // Check closed gates
+      for (const g of state.entities.gates) {
+        if (!g.open && a.x >= g.x && a.x <= g.x + g.w && a.y >= g.y && a.y <= g.y + g.h) {
+          a.active = false;
+          spawnParticles(a.x, a.y, g.color, 8);
+          audio.playHit('BLOCK');
+          addPopup(a.x, a.y - 12, 'GATE LOCKED', g.color);
+          break;
+        }
+      }
+      if (!a.active) continue;
+
+      // Check sliding barricades
+      for (const b of state.entities.barricades) {
+        if (a.x >= b.x && a.x <= b.x + b.w && a.y >= b.y && a.y <= b.y + b.h) {
+          a.active = false;
+          spawnParticles(a.x, a.y, '#c084fc', 8);
+          audio.playHit('BLOCK');
+          addPopup(a.x, a.y - 12, 'SHIELDED', '#c084fc');
+          break;
+        }
+      }
+      if (!a.active) continue;
+
+      // Check rune switches
+      for (const s of state.entities.switches) {
+        const dist = Math.hypot(a.x - s.x, a.y - s.y);
+        if (dist <= s.r + 6) {
+          if (a.rating === 'OFF-BEAT') {
+            addPopup(s.x, s.y - 24, 'NEED BEAT!', '#f87171');
+            audio.playHit('BLOCK');
+          } else {
+            s.active = !s.active;
+            const gate = state.entities.gates.find(g => g.id === s.id);
+            if (gate) gate.open = s.active;
+            state.score += 100 * getMultiplier();
+            spawnParticles(s.x, s.y, s.color, 14);
+            audio.playHit('SWITCH');
+            addPopup(s.x, s.y - 26, s.active ? `GATE ${s.id} OPEN` : `GATE ${s.id} CLOSED`, s.color);
+          }
+          a.active = false;
+          break;
+        }
+      }
+      if (!a.active) continue;
+
+      // Check golden quiver orbs
+      for (const o of state.entities.orbs) {
+        if (!o.active) continue;
+        const dist = Math.hypot(a.x - o.x, a.y - o.y);
+        if (dist <= o.r + 6) {
+          o.active = false;
+          o.cooldown = 7.0;
+          if (state.arrowsLeft !== Infinity) state.arrowsLeft += 2;
+          state.score += 120 * getMultiplier();
+          spawnParticles(o.x, o.y, '#facc15', 16);
+          audio.playHit('ORB');
+          addPopup(o.x, o.y - 24, '+2 ARROWS!', '#facc15');
+          if (!a.piercing) a.active = false;
+          break;
+        }
+      }
+      if (!a.active) continue;
+
+      // Check targets
+      for (const t of state.entities.targets) {
+        if (t.hp <= 0) continue;
+        const dist = Math.hypot(a.x - t.x, a.y - t.y);
+        if (dist <= t.r + 6) {
+          if (a.rating === 'OFF-BEAT') {
+            addPopup(t.x, t.y - 26, 'OFF-BEAT DEFLECT', '#f87171');
+            spawnParticles(a.x, a.y, '#94a3b8', 6);
+            audio.playHit('BLOCK');
+            a.active = false;
+            break;
+          }
+
+          const dmg = (t.armored && a.rating === 'PERFECT') ? 2 : 1;
+          t.hp -= dmg;
+          audio.playHit('TARGET');
+
+          if (t.hp <= 0) {
+            const pts = (a.rating === 'PERFECT' ? 200 : 120) * getMultiplier();
+            state.score += pts;
+            spawnParticles(t.x, t.y, a.rating === 'PERFECT' ? '#38bdf8' : '#fb7185', 18);
+            addPopup(t.x, t.y - 24, `+${pts}`, a.rating === 'PERFECT' ? '#38bdf8' : '#4ade80');
+          } else {
+            spawnParticles(t.x, t.y, '#f59e0b', 10);
+            addPopup(t.x, t.y - 24, 'ARMOR CRACKED!', '#f59e0b');
+          }
+
+          if (!a.piercing) a.active = false;
+          break;
+        }
+      }
+    }
+
+    state.arrows = state.arrows.filter(a => a.active);
+
+    // Update particles & popups
+    for (const p of state.particles) {
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.life -= dt;
+    }
+    state.particles = state.particles.filter(p => p.life > 0);
+
+    for (const pop of state.popups) {
+      pop.y -= 36 * dt;
+      pop.life -= dt * 1.15;
+    }
+    state.popups = state.popups.filter(pop => pop.life > 0);
+
+    // Win / Lose checks
+    const remaining = state.entities.targets.filter(t => t.hp > 0).length;
+    if (remaining === 0) {
+      state.rank = computeRank();
+      saveRank(state.levelNum, state.rank);
+      state.mode = 'WIN';
+      return;
+    }
+
+    if (state.arrowsLeft === 0 && state.arrows.length === 0) {
+      state.mode = 'LOSE';
+      state.loseReason = 'Out of Arrows!';
+    }
+  }
+
+  // --- RENDER LOOP ---
+  function drawBackground() {
+    const cfg = LEVELS[state.levelNum];
+    const grad = ctx.createLinearGradient(0, 0, W, H);
+    grad.addColorStop(0, cfg.theme[0]);
+    grad.addColorStop(1, cfg.theme[1]);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle rhythmic grid
+    ctx.strokeStyle = `rgba(148, 163, 184, ${0.05 + state.beatPulse * 0.05})`;
+    ctx.lineWidth = 1;
+    for (let x = 0; x < W; x += 64) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, H);
+      ctx.stroke();
+    }
+    for (let y = 0; y < H; y += 64) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(W, y);
+      ctx.stroke();
+    }
+  }
+
+  function drawArcherAndBeatRing() {
+    const beatDur = 60 / LEVELS[state.levelNum].bpm;
+    const distPhase = Math.min(state.beatPhase, 1 - state.beatPhase);
+    const inWindow = distPhase * beatDur * 1000 <= 165;
+
+    // Target static ring
+    ctx.beginPath();
+    ctx.arc(archer.x, archer.y, 44, 0, Math.PI * 2);
+    ctx.strokeStyle = inWindow ? '#38bdf8' : 'rgba(148, 163, 184, 0.35)';
+    ctx.lineWidth = inWindow ? 4 : 2;
+    ctx.stroke();
+
+    // Shrinking beat ring
+    const shrinkR = 44 + (1 - state.beatPhase) * 68;
+    ctx.beginPath();
+    ctx.arc(archer.x, archer.y, shrinkR, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(56, 189, 248, ${0.25 + state.beatPhase * 0.65})`;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Aim trajectory dots
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
+    for (let d = 65; d <= 260; d += 38) {
+      ctx.beginPath();
+      ctx.arc(
+        archer.x + Math.cos(archer.angle) * d,
+        archer.y + Math.sin(archer.angle) * d,
+        2.5, 0, Math.PI * 2
+      );
+      ctx.fill();
+    }
+
+    // Archer body & bow
+    ctx.save();
+    ctx.translate(archer.x - Math.cos(archer.angle) * archer.recoil, archer.y - Math.sin(archer.angle) * archer.recoil);
+
+    // Pedestal
+    ctx.fillStyle = '#1e293b';
+    ctx.beginPath();
+    ctx.arc(0, 0, 22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Bow
+    ctx.rotate(archer.angle);
+    ctx.beginPath();
+    ctx.arc(6, 0, 26, -1.05, 1.05);
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+
+    // Bowstring
+    ctx.beginPath();
+    ctx.moveTo(6 + Math.cos(-1.05) * 26, Math.sin(-1.05) * 26);
+    ctx.lineTo(-4, 0);
+    ctx.lineTo(6 + Math.cos(1.05) * 26, Math.sin(1.05) * 26);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawEntities() {
+    // Gates
+    for (const g of state.entities.gates) {
+      if (g.open) {
+        ctx.strokeStyle = g.color;
+        ctx.setLineDash([5, 5]);
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(g.x, g.y, g.w, g.h);
+        ctx.setLineDash([]);
+      } else {
+        ctx.fillStyle = g.color + '44';
+        ctx.fillRect(g.x, g.y, g.w, g.h);
+        ctx.strokeStyle = g.color;
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(g.x, g.y, g.w, g.h);
+      }
+    }
+
+    // Barricades
+    for (const b of state.entities.barricades) {
+      ctx.fillStyle = 'rgba(192, 132, 252, 0.35)';
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.strokeStyle = '#c084fc';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(b.x, b.y, b.w, b.h);
+    }
+
+    // Switches
+    for (const s of state.entities.switches) {
+      ctx.save();
+      ctx.translate(s.x, s.y);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = s.active ? s.color : '#0f172a';
+      ctx.fillRect(-s.r * 0.72, -s.r * 0.72, s.r * 1.44, s.r * 1.44);
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = 3;
+      ctx.strokeRect(-s.r * 0.72, -s.r * 0.72, s.r * 1.44, s.r * 1.44);
+      ctx.restore();
+
+      ctx.fillStyle = s.active ? '#0f172a' : '#f8fafc';
+      ctx.font = 'bold 13px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(s.id, s.x, s.y);
+    }
+
+    // Golden Quiver Orbs
+    for (const o of state.entities.orbs) {
+      if (!o.active) continue;
+      const pulse = 1 + state.beatPulse * 0.16;
+      ctx.beginPath();
+      ctx.arc(o.x, o.y, o.r * pulse, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.25)';
+      ctx.fill();
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      ctx.fillStyle = '#fef08a';
+      ctx.font = 'bold 11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('+2', o.x, o.y);
+    }
+
+    // Targets
+    for (const t of state.entities.targets) {
+      if (t.hp <= 0) continue;
+      const pulse = 1 + state.beatPulse * 0.1;
+      const r = t.r * pulse;
+
+      if (t.armored && t.hp === 2) {
+        // Hexagonal Armor Ring
+        ctx.beginPath();
+        for (let i = 0; i < 6; i++) {
+          const ang = (Math.PI / 3) * i;
+          const px = t.x + Math.cos(ang) * (r + 5);
+          const py = t.y + Math.sin(ang) * (r + 5);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.22)';
+        ctx.fill();
+        ctx.strokeStyle = '#f59e0b';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
+
+      // Bullseye
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, r, 0, Math.PI * 2);
+      ctx.fillStyle = '#f43f5e';
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, r * 0.62, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, r * 0.28, 0, Math.PI * 2);
+      ctx.fillStyle = '#f43f5e';
+      ctx.fill();
+    }
+
+    // Arrows
+    for (const a of state.arrows) {
+      ctx.save();
+      ctx.translate(a.x, a.y);
+      ctx.rotate(a.angle);
+      ctx.strokeStyle = a.rating === 'PERFECT' ? '#38bdf8' : a.rating === 'GOOD' ? '#4ade80' : '#f87171';
+      ctx.lineWidth = a.rating === 'PERFECT' ? 4 : 3;
+      ctx.beginPath();
+      ctx.moveTo(-22, 0);
+      ctx.lineTo(12, 0);
+      ctx.stroke();
+
+      // Arrowhead
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(16, 0);
+      ctx.lineTo(7, -5);
+      ctx.lineTo(7, 5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Particles
+    for (const p of state.particles) {
+      ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // Popups
+    for (const pop of state.popups) {
+      ctx.globalAlpha = Math.max(0, pop.life);
+      ctx.fillStyle = pop.color;
+      ctx.font = 'bold 15px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(pop.text, pop.x, pop.y);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawHUD() {
+    const cfg = LEVELS[state.levelNum];
+    const remainingTargets = state.entities.targets.filter(t => t.hp > 0).length;
+    const totalTargets = state.entities.targets.length;
+
+    // Top-Left HUD Bar
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+    ctx.fillRect(14, 12, 545, 58);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(14, 12, 545, 58);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText(`STAGE ${cfg.id}: ${cfg.name.toUpperCase()} (${cfg.bpm} BPM)`, 26, 33);
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 15px sans-serif';
+    const arrowText = state.arrowsLeft === Infinity ? '∞' : state.arrowsLeft;
+    const lowAmmo = state.arrowsLeft !== Infinity && state.arrowsLeft <= 4;
+    ctx.fillText(`SCORE: ${state.score}   COMBO: ${state.combo} (x${getMultiplier()})   TARGETS: ${totalTargets - remainingTargets}/${totalTargets}   TIME: ${Math.ceil(state.timeLeft)}s`, 26, 56);
+
+    // Quiver Pill
+    ctx.fillStyle = lowAmmo ? 'rgba(239, 68, 68, 0.85)' : 'rgba(15, 23, 42, 0.85)';
+    ctx.fillRect(14, 80, 145, 34);
+    ctx.strokeStyle = lowAmmo ? '#fca5a5' : '#38bdf8';
+    ctx.strokeRect(14, 80, 145, 34);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText(`QUIVER: ${arrowText}`, 26, 102);
+
+    // Bottom Beat Bar
+    const barW = 340;
+    const barH = 14;
+    const barX = (W - barW) / 2;
+    const barY = H - 36;
+
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.fillRect(barX, barY, barW, barH);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.4)';
+    ctx.strokeRect(barX, barY, barW, barH);
+
+    // Center Hit Zone
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
+    ctx.fillRect(barX + barW / 2 - 24, barY, 48, barH);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(barX + barW / 2 - 2, barY - 4, 4, barH + 8);
+
+    // Converging Beat Markers
+    const offset = (1 - state.beatPhase) * (barW / 2);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(barX + barW / 2 - offset - 3, barY - 2, 6, barH + 4);
+    ctx.fillRect(barX + barW / 2 + offset - 3, barY - 2, 6, barH + 4);
+
+    // Guide banner
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.72)';
+    ctx.font = '12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(cfg.guide, W / 2, H - 10);
+  }
+
+  function drawMenu() {
+    drawBackground();
+    ctx.textAlign = 'center';
+
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText('RHYTHM G0367 CORE', W / 2, 78);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 44px sans-serif';
+    ctx.fillText('RHYTHM ARCHER', W / 2, 126);
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '16px sans-serif';
+    ctx.fillText('Aim with Mouse • Click on the Beat to Fire • Select a Stage Below', W / 2, 162);
+
+    for (let i = 1; i <= 3; i++) {
+      const cfg = LEVELS[i];
+      const cardX = 112 + (i - 1) * 280;
+      const cardY = 215;
+
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+      ctx.fillRect(cardX, cardY, 240, 250);
+      ctx.strokeStyle = i === 1 ? '#38bdf8' : i === 2 ? '#fbbf24' : '#c084fc';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(cardX, cardY, 240, 250);
+
+      ctx.fillStyle = i === 1 ? '#38bdf8' : i === 2 ? '#fbbf24' : '#c084fc';
+      ctx.font = 'bold 13px sans-serif';
+      ctx.fillText(`LEVEL ${i} • ${cfg.bpm} BPM`, cardX + 120, cardY + 34);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 20px sans-serif';
+      ctx.fillText(cfg.name, cardX + 120, cardY + 66);
+
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '13px sans-serif';
+      const arrowLabel = cfg.arrows === Infinity ? 'Infinite Quiver' : `${cfg.arrows} Arrows Max`;
+      ctx.fillText(`${cfg.timeLimit}s Timer • ${arrowLabel}`, cardX + 120, cardY + 102);
+
+      const rank = bestRanks[i] || '—';
+      ctx.fillStyle = '#facc15';
+      ctx.font = 'bold 15px sans-serif';
+      ctx.fillText(`Best Rank: ${rank}`, cardX + 120, cardY + 142);
+
+      // Play button inside card
+      ctx.fillStyle = i === 1 ? '#0284c7' : i === 2 ? '#d97706' : '#7e22ce';
+      ctx.fillRect(cardX + 45, cardY + 182, 150, 38);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 14px sans-serif';
+      ctx.fillText(`PLAY STAGE ${i}`, cardX + 120, cardY + 206);
+    }
+  }
+
+  function drawOverlay(title, subtitle, sub2, accent) {
+    ctx.fillStyle = 'rgba(7, 9, 19, 0.78)';
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = accent;
+    ctx.font = 'bold 46px sans-serif';
+    ctx.fillText(title, W / 2, H / 2 - 55);
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 22px sans-serif';
+    ctx.fillText(subtitle, W / 2, H / 2);
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '16px sans-serif';
+    ctx.fillText(sub2, W / 2, H / 2 + 45);
+  }
+
+  function render() {
+    if (state.mode === 'MENU') {
+      drawMenu();
+      return;
+    }
+
+    drawBackground();
+    drawArcherAndBeatRing();
+    drawEntities();
+    drawHUD();
+
+    if (state.mode === 'PAUSED') {
+      drawOverlay('GAME PAUSED', 'Press P or Esc to Resume', 'Click Restart (R) to reset the current stage', '#38bdf8');
+    } else if (state.mode === 'WIN') {
+      const nextText = state.levelNum < 3
+        ? `Click anywhere to advance to Stage ${state.levelNum + 1}!`
+        : 'All 3 Stages Cleared! Click anywhere to replay Stage 3.';
+      drawOverlay(
+        `STAGE ${state.levelNum} CLEARED!`,
+        `Final Score: ${state.score}  •  Max Combo: ${state.maxCombo}  •  Rank: ${state.rank}`,
+        nextText,
+        '#4ade80'
+      );
+    } else if (state.mode === 'LOSE') {
+      drawOverlay(
+        'STAGE FAILED',
+        state.loseReason,
+        'Click anywhere or press R to try again!',
+        '#f87171'
+      );
+    }
+  }
+
+  function loop(now) {
+    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  updateNavButtons();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
