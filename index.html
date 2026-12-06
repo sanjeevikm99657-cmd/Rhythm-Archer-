@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rhythm Archer — G0367 Core</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="top-bar">
+      <div class="brand">
+        <span class="brand-badge">RHYTHM G0367</span>
+        <h1>Rhythm Archer</h1>
+      </div>
+
+      <div class="controls-bar">
+        <div class="level-tabs" role="group" aria-label="Level Select">
+          <button id="btnLevel1" class="btn btn-tab active" type="button">1: Guided Beat</button>
+          <button id="btnLevel2" class="btn btn-tab" type="button">2: Switches &amp; Cap</button>
+          <button id="btnLevel3" class="btn btn-tab" type="button">3: Tempo Finale</button>
+        </div>
+
+        <button id="btnPause" class="btn btn-secondary" type="button" title="Pause / Resume (P)">
+          Pause
+        </button>
+        <button id="btnMute" class="btn btn-secondary" type="button" title="Toggle Audio (M)">
+          Audio: ON
+        </button>
+        <button id="btnRestart" class="btn btn-primary" type="button" title="Restart Level (R)">
+          &#8635; Restart
+        </button>
+      </div>
+    </header>
+
+    <main class="stage-wrap">
+      <canvas id="gameCanvas" width="1080" height="620" aria-label="Rhythm Archer Game Canvas"></canvas>
+    </main>
+
+    <footer class="bottom-legend">
+      <span><strong>Aim:</strong> Mouse</span>
+      <span class="sep">&bull;</span>
+      <span><strong>Shoot on Beat:</strong> Left Click or Space</span>
+      <span class="sep">&bull;</span>
+      <span><strong>Pause:</strong> P</span>
+      <span class="sep">&bull;</span>
+      <span><strong>Restart:</strong> R</span>
+      <span class="sep">&bull;</span>
+      <span><strong>Mute:</strong> M</span>
+    </footer>
+  </div>
+
+  <script src="audio.js"></script>
+  <script src="levels.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
+
